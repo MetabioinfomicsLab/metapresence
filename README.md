@@ -78,10 +78,30 @@ For example:
 ```
 python3 metapresence.py ref_genomes alignment.sorted.bam -min_reads 30 -ber_threshold 0.7 -fug_threshold 0.4 -max_for_fug 0.2 -fug_criterion mean
 ```
-If the reads are not paired, the flag ```--unpaired``` should be set. In this case, the flag ```-fug_criterion``` is irrelevant.  
+If the reads are not paired, the flag ```--unpaired``` should be set. In this case, the flag ```-fug_criterion``` is irrelevant. If no paired reads are found in the bam file, Metapresence warns and switches to unpaired mode by itself.  
 
 The input sequences can be either a folder of fasta files, or a fasta file with one or more contigs. If the case is the latter, a text file should be provided with the flag ```-input_bins```. This file is necessary to cluster different contigs as belonging to the same sequence (for instance, a genome). In this text file, each line should list the names of a contig and of the sequence to which it belongs, tab-separated.  
 If each contig should be treated as an independent sequence, then each line of this text file should list the name of a contig and, tab-separated, again the name of the contig. More simply, the same result can be obtained by setting the flag ```--all_contigs```. 
+## Long reads (Oxford Nanopore)
+For long reads, set the flag ```--long_reads``` (it implies ```--unpaired```). Reads can be aligned with minimap2 (https://github.com/lh3/minimap2):
+```
+minimap2 -ax map-ont -t 4 allgenomes.fasta reads.fastq.gz | samtools sort -@ 4 > alignment.sorted.bam
+samtools index alignment.sorted.bam
+python3 metapresence.py ref_genomes alignment.sorted.bam -p 4 -o example --long_reads
+```
+For recent high-accuracy reads (R10.4.1, Q20+), ```-x lr:hq``` can be used instead of ```-x map-ont```.  
+
+How alignments are handled, in all modes:
+- secondary alignments and unmapped reads are ignored. Supplementary alignments add to coverage and breadth, but not to the read count.
+- coverage and breadth are computed from the aligned part of each read only; clipped bases are not counted.
+
+With ```--long_reads```, in addition:
+- FUG uses the start of every alignment, except alignments of reads that overhang the start of a contig. Those are clipped at position 0 and would otherwise pile up there.
+- the last gap between read starts is closed at the end of the genome, instead of at the genome length minus the average read length.
+
+The default thresholds were calibrated on short reads, and ```-min_reads``` counts reads, not bases. With reads of ~10 kb, 80 reads already mean ~0.16x coverage on a 5 Mb genome. That is above the default ```-max_for_fug``` of 0.1, so with default settings long-read genomes are judged on read count and BER only. To use FUG for low-abundance genomes, lower ```-min_reads``` and/or raise ```-max_for_fug```, ideally after checking the values on a mock community. Threshold combinations can be tested quickly with ```utils/parse_metrics.py``` (use ```--unpaired```).  
+
+Note: because of the alignment handling above, results on short reads can differ slightly from Metapresence 1.0, for example when the bam file contains secondary alignments or soft-clipped reads.
 ## Additional scripts
 ### Parsing metric output
 The time consuming step of metapresence.py is that of parsing the bam file to calculate the metric values. On the contrary, inferring relative abundances from the metric values is straightforward and fast.  

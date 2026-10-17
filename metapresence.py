@@ -21,9 +21,10 @@ parser.add_argument("-o",metavar='output_prefix',default='metapout',help="the pr
 parser.add_argument("-ber_threshold",metavar='[float]',type=float,default=0.8,help="Breadth-Expected breadth Ratio threshold. All genomes with BER value below the threshold are considered absent. Default: 0.8")
 parser.add_argument("-fug_threshold",metavar='[float]',type=float,default=0.5,help="Fraction of Unexpected Gaps threshold. All genomes with coverage lower than <max_for_fug> and with FUG value - for both mates - below the threshold are considered absent. Default: 0.5")
 parser.add_argument("-min_reads",type=int,metavar='[int]',default=80,help="Number of mapped reads on a given genome below which it is considered absent. Default: 80")
-parser.add_argument("-max_for_fug",type=int,metavar='[float]',default=0.1,help="Coverage value above which only BER metric is used. Default=0.1")
+parser.add_argument("-max_for_fug",type=float,metavar='[float]',default=0.1,help="Coverage value above which only BER metric is used. Default=0.1")
 parser.add_argument("-fug_criterion",metavar='["all","any","mean"]',default="all",help="Write < all > if a present species must have the FUG values for both the group of mates above the threshold, < any > if only one FUG value, < mean > if the mean FUG value. Irrelevant if --unpaired is set. Default=all")
 parser.add_argument("--unpaired",help='--unpaired: set this flag if the aligned reads are not paired. Default: FALSE',action="store_true")
+parser.add_argument("--long_reads",help='--long_reads: set this flag if the aligned reads are long reads (e.g. Oxford Nanopore). Implies --unpaired. Default: FALSE',action="store_true")
 parser.add_argument("--all_contigs",help='--all_contigs: set this flag if each contiguous sequence in < input_fasta > should be evaluated independently and be reported in the output files. If this flag is set < -input_bins > is irrelevant. Default: FALSE',action="store_true")
 parser.add_argument("--plot_metrics",help='--plot_metrics: set this flag if a scatterplot of the metric values has to be generated. Requires Matplotlib. Default: FALSE',action="store_true")
 parser.add_argument("--quiet",help='--quiet: set this flag to silence warning messages. default: FALSE',action="store_true")
@@ -47,6 +48,7 @@ min_reads=args.min_reads
 max_for_fug=args.max_for_fug
 fug_criterion=args.fug_criterion
 if fug_criterion not in ['all','any','mean']: print('Error. "{}" is not a valid argument for -fug_criterion. Write either "all", "any" or "mean"'.format(fug_criterion)); exit(1)
+if args.long_reads: args.unpaired=True
 
 # The function to divide the lists of genomes in n sublists, with n as the number of processes. 
 def chunks(l,nproc):
@@ -117,6 +119,15 @@ def pool_parse_MultiFasta(args):
     f.close()
     return contigs_lengths_d,genome_contigs
 
+# number of clipped (soft or hard) read bases preceding the alignment on the reference
+def left_clip(read):
+    clip=0
+    for op,length in read.cigartuples:
+        if op!=4 and op!=5:
+            break
+        clip+=length
+    return clip
+
 # parse bam file, calculate metrics for each genome
 def parseBam(list_of_genomes):
     printing_dict={}
@@ -136,18 +147,29 @@ def parseBam(list_of_genomes):
                 genome_readcount=0
                 break
             genome_change=[0]*contigs_lengths_d[contig] 
-            rn=0 
+            rn=0 # primary alignments, i.e. reads
+            naln=0 # primary and supplementary alignments
             pair_taken=set()
             try:
                 for read in sam.fetch(contig=contig):
-                    rn+=1
+                    # secondary alignments duplicate reads placed elsewhere; unmapped mates can sit at their mate's position
+                    if read.is_unmapped or read.is_secondary:
+                        continue
+                    naln+=1
+                    if not read.is_supplementary:
+                        rn+=1
                     start_pos=read.reference_start
-                    end_pos=start_pos+read.query_length               
-                    if read.query_name not in pair_taken:
-                        allpositions.append(start_pos+genome_pointer)
-                        pair_taken.add(read.query_name)                                              
-                    else:                                                                   
-                        allpositions2.append(start_pos+genome_pointer)                            
+                    end_pos=read.reference_end # end of the aligned part, clipped bases excluded
+                    if args.long_reads:
+                        # every alignment of a read starts a footprint, unless the read overhangs the contig start
+                        if start_pos-left_clip(read)>=0:
+                            allpositions.append(start_pos+genome_pointer)
+                    elif not read.is_supplementary:
+                        if read.query_name not in pair_taken:
+                            allpositions.append(start_pos+genome_pointer)
+                            pair_taken.add(read.query_name)
+                        else:
+                            allpositions2.append(start_pos+genome_pointer)
                     if start_pos<len(genome_change):
                         genome_change[start_pos]+=1
                     else:
@@ -159,7 +181,7 @@ def parseBam(list_of_genomes):
             except ValueError:
                 pass
             genome_pointer+=contigs_lengths_d[contig] 
-            if rn==0:
+            if naln==0:
                 noread_contig_length+=contigs_lengths_d[contig]
                 if seq in genome_covbases_lengths:
                     genome_covbases_lengths[seq][0]+=contigs_lengths_d[contig]
@@ -190,8 +212,12 @@ def parseBam(list_of_genomes):
         if genome_readcount==0:
             continue
         # add fake read at the end of the genome
-        allpositions.append(genome_covbases_lengths[seq][1]-avreadlen) # average read length
-        allpositions2.append(genome_covbases_lengths[seq][1]-avreadlen) 
+        if args.long_reads:
+            end_position=genome_covbases_lengths[seq][1] # long reads can start up to the very end, clipped by the contig end
+        else:
+            end_position=genome_covbases_lengths[seq][1]-avreadlen # average read length
+        allpositions.append(end_position)
+        allpositions2.append(end_position)
         # calculation and printing for all the values
         window_size=round(genome_covbases_lengths[seq][1]/(len(allpositions)))
         if window_size>0:
@@ -246,17 +272,27 @@ if __name__ == "__main__":
         pysam.set_verbosity(save)
         totlen=0
         c=0
+        paired=False
         for read in sam.fetch():
+            if read.is_unmapped or read.is_secondary or read.is_supplementary:
+                continue
             totlen+=read.query_length
+            paired=paired or read.is_paired
             c+=1
             if c==1000:
                 break
-        avreadlen=round(totlen/c)
         del sam
     except ValueError:
         print('Error: cannot find index for '+sorted_bam+'. Index and bam file should be placed in the same directory.\nAborted')
         exit(1)
-    
+    if c==0:
+        print('Error: no mapped reads found in '+sorted_bam+'.\nAborted')
+        exit(1)
+    avreadlen=round(totlen/c)
+    if not paired and not args.unpaired:
+        print('Warning: no paired reads found in {}. Treating reads as unpaired (--unpaired).\n'.format(sorted_bam)) if not args.quiet else None
+        args.unpaired=True
+
     genomes=[x for x in genome_contigs]
     arguments=chunks(genomes,processes) 
     with multiprocessing.Pool(processes=processes) as pool:

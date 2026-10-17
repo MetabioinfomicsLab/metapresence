@@ -6,7 +6,7 @@ parser.add_argument('-output_abundances',help='Output file to store the abundanc
 parser.add_argument("-ber_threshold",metavar='[float]',type=float,default=0.8,help="Breadth-Expected breadth Ratio threshold. All genomes with BER value below the threshold are considered absent. Default: 0.8")
 parser.add_argument("-fug_threshold",metavar='[float]',type=float,default=0.5,help="Fraction of Unexpected Gaps threshold. All genomes with coverage lower than <max_for_fug> and with FUG value - for both mates - below the threshold are considered absent. Default: 0.5")
 parser.add_argument("-min_reads",type=int,metavar='[int]',default=80,help="Number of mapped reads on a given genome below which it is considered absent. Default: 80")
-parser.add_argument("-max_for_fug",type=int,metavar='[float]',default=0.1,help="Coverage value above which only BER metric is used. Default=0.1")
+parser.add_argument("-max_for_fug",type=float,metavar='[float]',default=0.1,help="Coverage value above which only BER metric is used. Default=0.1")
 parser.add_argument("-fug_criterion",metavar='["all","any","mean"]',default="all",help="Write < all > if a present species must have the FUG values for both the group of mates above the threshold, < any > if only one FUG value, < mean > if the mean FUG value. Irrelevant if --unpaired is set. Default=all")
 parser.add_argument("--unpaired",help='--unpaired: set this flag if the aligned reads are not paired. Default: FALSE',action="store_true")
 parser.add_argument("--plot_metrics",help='--plot_metrics: set this flag if a scatterplot of the metric values has to be generated. Requires Matplotlib. Default: FALSE',action="store_true")
@@ -41,7 +41,7 @@ f=open(args.metrics); f.readline()
 present_coverage={}
 for i in f:
     a=i.strip().split('\t')
-    cov,ber,fug1,fug2,nreads=float(a[2]),float(a[4]),(float(a[5]) if not args.unpaired else None),float(a[6]),int(a[7])
+    cov,ber,fug1,fug2,nreads=float(a[2]),float(a[4]),float(a[5]),(float(a[6]) if not args.unpaired else None),int(a[7])
     if parse_metrics(cov,ber,fug1,fug2,nreads,fug_criterion):
         present_coverage[a[0]]=cov
 
